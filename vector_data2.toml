@@ -1,0 +1,115 @@
+# ============================================================
+# VECTOR DATA2 - CLEAN WORKING VERSION
+# ============================================================
+
+# =========================
+# SOURCE
+# =========================
+[sources.data2_socket]
+type = "socket"
+mode = "tcp"
+address = "0.0.0.0:6001"
+decoding.codec = "json"
+
+# =========================
+# TRANSFORM 1 - ENRICH (FIXED VRL)
+# =========================
+[transforms.enrich_data2]
+type = "remap"
+inputs = ["data2_socket"]
+
+source = '''
+# safe timestamp (NO list allowed)
+ts = parse_timestamp(.ts, "%Y-%m-%d %H:%M:%S") ?? now()
+.ts = format_timestamp!(ts, "%Y-%m-%d %H:%M:%S")
+
+# SAFE FIELDS (no ?? on non-fallible values)
+if !exists(.event_id) || .event_id == "" { .event_id = uuid_v4() }
+if !exists(.device_id) { .device_id = "unknown" }
+if !exists(.program) { .program = "unknown" }
+if !exists(.message) { .message = "" }
+
+.pipeline = "data2_network"
+.ingested_at = now()
+.raw_length = length(to_string(.message) ?? "")
+'''
+
+# =========================
+# TRANSFORM 2 - CLASSIFY (FIXED)
+# =========================
+[transforms.classify_data2]
+type = "remap"
+inputs = ["enrich_data2"]
+
+source = '''
+msg = upcase(to_string(.message) ?? "")
+prog = upcase(to_string(.program) ?? "")
+
+.event_domain = "raw"
+.severity = "info"
+
+# AUTH
+if contains(msg, "SSH") ||
+   contains(msg, "LOGIN") ||
+   contains(msg, "AUTH") {
+    .event_domain = "auth"
+}
+
+# SECURITY
+if contains(msg, "DHCP") ||
+   contains(msg, "ARP") ||
+   contains(msg, "IP_CONFLICT") ||
+   contains(msg, "LLDP") ||
+   contains(msg, "BGP") {
+    .event_domain = "security"
+    .severity = "warning"
+}
+'''
+
+# =========================
+# DEBUG OUTPUT
+# =========================
+[sinks.console_debug]
+type = "console"
+inputs = ["classify_data2"]
+encoding.codec = "json"
+
+# =========================
+# KAFKA RAW
+# =========================
+[sinks.kafka_raw]
+type = "kafka"
+inputs = ["classify_data2"]
+bootstrap_servers = "kafka:9092"
+topic = "fg_network_raw_all"
+encoding.codec = "json"
+
+# =========================
+# SECURITY FILTER (IMPORTANT FIX)
+# =========================
+[transforms.only_security]
+type = "filter"
+inputs = ["classify_data2"]
+condition = '.event_domain == "security"'
+
+[sinks.kafka_security]
+type = "kafka"
+inputs = ["only_security"]
+bootstrap_servers = "kafka:9092"
+topic = "fg_network_security"
+encoding.codec = "json"
+
+# =========================
+# AUTH FILTER
+# =========================
+[transforms.only_auth]
+type = "filter"
+inputs = ["classify_data2"]
+condition = '.event_domain == "auth"'
+
+[sinks.kafka_auth]
+type = "kafka"
+inputs = ["only_auth"]
+bootstrap_servers = "kafka:9092"
+topic = "fg_network_auth"
+encoding.codec = "json"

@@ -1,0 +1,6 @@
+venv/
+spark-jars/
+data/
+__pycache__/
+*.log
+.DS_Store
